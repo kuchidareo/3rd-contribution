@@ -85,5 +85,25 @@ class StoppingTests(unittest.TestCase):
         self.assertFalse(compatible_resume(current, ck))
 
 
+    def test_small_warmup_checkpoint_can_extend_schedule(self):
+        recipe = {'steps': 5000, 'warmup_steps': 100, 'lr': .0003}
+        original = dict(kind='ncm', recipe=recipe, training={'generator': dict(recipe)},
+                        data_manifest_sha256='same')
+        checkpoint = {
+            'step': 100, 'signature_hash': fingerprint(original),
+            'metadata': {'config': {'training': deepcopy(original['training']),
+                                    'experiment': {'profile': 'small'}}},
+        }
+        current = deepcopy(original)
+        current['recipe']['steps'] = current['training']['generator']['steps'] = 50000
+        self.assertTrue(compatible_resume(current, checkpoint, profile='small'))
+        self.assertFalse(compatible_resume(current, checkpoint, profile='paper'))
+        checkpoint['step'] = 101
+        self.assertFalse(compatible_resume(current, checkpoint, profile='small'))
+        checkpoint['step'] = 100
+        current['data_manifest_sha256'] = 'different'
+        self.assertFalse(compatible_resume(current, checkpoint, profile='small'))
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -154,9 +154,10 @@ def run(kind, args):
     selection = EarlyStopping(**policy)
     step = 0
     overflow_retries_total = 0
+    profile = cfg.get('experiment', {}).get('profile')
     if args.resume:
         ck = torch.load(args.resume, map_location='cpu', weights_only=False)
-        if not compatible_resume(signature, ck):
+        if not compatible_resume(signature, ck, profile=profile):
             raise ValueError('Resume configuration/data differs from saved checkpoint')
         model.load_state_dict(ck['model'], strict=True)
         optimizer.load_state_dict(ck['optimizer'])
@@ -166,13 +167,18 @@ def run(kind, args):
         step = ck['step']
         selection = EarlyStopping.restore(ck.get('early_stopping'), **policy)
         overflow_retries_total = int(ck.get('amp_overflow_retries', 0))
+        if profile == 'small':
+            saved_steps = ck['metadata']['config']['training']['generator']['steps']
+            if saved_steps != recipe.steps:
+                print(f'Resuming small profile at update {step} with horizon extended '
+                      f'from {saved_steps} to {recipe.steps}.', flush=True)
         restore_rng(ck['rng'])
     if args.resume and selection.best_step is not None:
         best_source = out / 'best.pt' if (out / 'best.pt').exists() else Path(args.resume).parent / 'best.pt'
         if not best_source.exists():
             raise FileNotFoundError('Resume requires best.pt alongside latest.pt to preserve the historical best model. Attach both files.')
         best_header = torch.load(best_source, map_location='cpu', weights_only=False, mmap=True)
-        if best_header.get('kind') != kind or best_header['step'] != selection.best_step or not compatible_resume(signature, best_header):
+        if best_header.get('kind') != kind or best_header['step'] != selection.best_step or not compatible_resume(signature, best_header, profile=profile):
             raise ValueError('The restored best.pt does not match the resume state')
         del best_header
         if best_source.resolve() != (out / 'best.pt').resolve():

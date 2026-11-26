@@ -53,15 +53,30 @@ class EarlyStopping:
         return result
 
 
-def compatible_resume(signature, checkpoint):
-    """Only monitoring/checkpoint controls may change; optimization/data remain locked."""
+def compatible_resume(signature, checkpoint, *, profile=None):
+    """Allow monitoring changes and the small-profile horizon migration during warmup."""
     if fingerprint(signature) == checkpoint['signature_hash']:
         return True
-    saved_training = checkpoint.get('metadata', {}).get('config', {}).get('training', {})
+    saved_config = checkpoint.get('metadata', {}).get('config', {})
+    saved_training = saved_config.get('training', {})
     candidate = deepcopy(signature)
     for key in ['validation_every', 'checkpoint_every', 'log_every', 'early_stopping']:
         if key in saved_training:
             candidate['training'][key] = deepcopy(saved_training[key])
         else:
             candidate['training'].pop(key, None)
-    return fingerprint(candidate) == checkpoint['signature_hash']
+    if fingerprint(candidate) == checkpoint['signature_hash']:
+        return True
+
+    # Before cosine decay begins, both horizons produce identical learning rates.
+    saved_recipe = saved_training.get('generator', {})
+    completed = checkpoint.get('step')
+    if (profile == 'small' and signature['kind'] in {'ar', 'ncm'}
+            and saved_config.get('experiment', {}).get('profile') == 'small'
+            and saved_recipe.get('steps') == 5000 and candidate['recipe'].get('steps') == 50000
+            and isinstance(completed, int)
+            and 0 <= completed <= saved_recipe.get('warmup_steps', 0)):
+        candidate['recipe']['steps'] = saved_recipe['steps']
+        candidate['training']['generator']['steps'] = saved_recipe['steps']
+        return fingerprint(candidate) == checkpoint['signature_hash']
+    return False
