@@ -11,7 +11,7 @@ import torch
 
 from baseline_data.dataloader import TokenDataset, sampled_batch, sequential_batches
 from models.autoregressive import AutoregressiveTransformer
-from models.next_concept import NextConceptTransformer
+from models.tree_ncm import build_ncm
 from models.vqvae import VQVAE
 from training.objectives import ar_loss, ncm_loss, tokenizer_loss
 from training.amp import optimizer_update
@@ -65,7 +65,7 @@ def build_model(kind, cfg, device):
     if kind == 'tokenizer':
         return VQVAE(**tokenizer_config(cfg).vqvae).to(device), None
     frozen = load_vqvae(cfg, device)
-    return NextConceptTransformer(vqvae_local=frozen, config=cfg.upstream.model).to(device), frozen
+    return build_ncm(frozen, cfg.upstream.model).to(device), frozen
 
 
 def batch_loss(kind, model, frozen, batch, eos_id, cfg, training):

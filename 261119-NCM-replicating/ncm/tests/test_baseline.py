@@ -22,7 +22,7 @@ from training.runtime import load_config, sha256
 from training.train import run
 
 
-def tiny_config(tmp_path):
+def tiny_config(tmp_path, extra=()):
     cfg = load_config('config/baseline/tinystories.yaml', [
         'device=cpu', 'precision=fp32', 'training.compile=false',
         'ar.n_layer=1', 'ar.n_head=2', 'ar.n_embd=16', 'ar.dropout=0.0',
@@ -36,7 +36,7 @@ def tiny_config(tmp_path):
         'upstream_overrides.model.n_layer=1', 'upstream_overrides.model.n_head=2',
         'upstream_overrides.model.n_embd=16', 'upstream_overrides.model.dropout=0.0',
         'upstream_overrides.model.vocab_size=[8,8]', 'upstream_overrides.model.context_length=9',
-    ])
+    ] + list(extra))
     cfg.paths.data = str(tmp_path / 'data')
     cfg.paths.artifacts = str(tmp_path / 'assets')
     cfg.paths.codes = str(tmp_path / 'codes')
@@ -122,9 +122,19 @@ def test_data_split_and_sampling_resume(tmp_path):
     torch.testing.assert_close(a['tokens'], b['tokens'])
 
 
-@pytest.mark.parametrize('kind', ['ar', 'tokenizer', 'ncm'])
+@pytest.mark.parametrize('kind', ['ar', 'tokenizer', 'ncm', 'v1', 'v2'])
 def test_checkpoint_resume_exact(tmp_path, kind):
-    cfg = tiny_config(tmp_path)
+    if kind in ('v1','v2'):
+        cfg = tiny_config(tmp_path, [
+            f'upstream_overrides.model.tree.variant={kind}',
+            'upstream_overrides.model.tree.root_end=2', 'upstream_overrides.model.tree.branch_end=3',
+            'upstream_overrides.model.n_layer=3','upstream_overrides.model.vocab_size=[8,8,8]',
+            'upstream_overrides.tokenizer.vqvae.vqvae_vocab_size=[8,8,8,8]',
+            'upstream_overrides.tokenizer.vqvae.vector_quantizer_config.levels.manual_levels=[1,2,4,8]',
+        ])
+        kind = 'ncm'
+    else:
+        cfg = tiny_config(tmp_path)
     synthetic_data(tmp_path, cfg)
     cfg.training.generator.steps = 2
     cfg.training.generator.global_batch_size = 4

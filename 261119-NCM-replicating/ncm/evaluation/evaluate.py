@@ -8,7 +8,7 @@ import torch
 
 from evaluation.benchmark import benchmark
 from models.autoregressive import AutoregressiveTransformer
-from models.next_concept import NextConceptTransformer
+from models.tree_ncm import build_ncm
 from training.runtime import (autocast_context, cli, environment, json_write, load_config,
                               load_vqvae, parameter_counts, seed_all, sha256, text_tokenizer)
 
@@ -34,8 +34,11 @@ def load_generator(kind, checkpoint, cfg, device):
             raise ValueError('AR architecture differs from the checkpoint')
         model = AutoregressiveTransformer(saved_ar).to(device)
     else:
+        saved_model = ck.get('metadata', {}).get('config', {}).get('upstream', {}).get('model', {})
+        if saved_model.get('tree') != cfg.upstream.model.get('tree'):
+            raise ValueError('Tree routing differs from the training checkpoint')
         frozen = load_vqvae(cfg, device)
-        model = NextConceptTransformer(vqvae_local=frozen, config=cfg.upstream.model).to(device)
+        model = build_ncm(frozen, cfg.upstream.model).to(device)
         prior = ck['inference']['level0_unigram'].float().cpu()
         if prior.ndim != 1 or prior.numel() != frozen.vq.vqvae_vocab_sizes[0] or not torch.isfinite(prior).all() or (prior < 0).any() or prior.sum() <= 0:
             raise ValueError('Invalid level-zero prior')
@@ -128,6 +131,15 @@ def main():
                             'cut_at_eos_for_quality': True, 'fixed_length_for_timing': True,
                             'ar_kv_cache': bool(cfg.sampling.ar_kv_cache), 'ncm_kv_cache': False},
                'benchmark': result, 'samples_sha256': sha256(out / 'samples.jsonl')}
+    if hasattr(model, 'active_counts'):
+        payload['active_generator_parameters_by_level'] = model.active_counts()
+    elif args.model == 'ncm':
+        shared = sum(p.numel() for p in model.transformer.parameters())
+        payload['active_generator_parameters_by_level'] = {
+            k+2: shared + sum(p.numel() for p in model.lm_heads[k].parameters())
+            for k in range(len(model.lm_heads))}
+    else:
+        payload['active_generator_parameters_per_step'] = payload['generator']['parameters']
     json_write(payload, out / 'generation.json')
     print(json.dumps(result, indent=2))
 

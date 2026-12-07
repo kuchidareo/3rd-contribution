@@ -19,8 +19,11 @@ def forward_counter(generator, decoder=None):
             counts[key] += 1
         return count
     # NCM.generate invokes its blocks directly, not the module's forward method.
-    first = generator.transformer.blocks[0] if hasattr(generator, 'transformer') else generator.blocks[0]
-    handles = [first.register_forward_hook(hook('generator'))]
+    if hasattr(generator, 'entry_blocks'):
+        entries = generator.entry_blocks()
+    else:
+        entries = [generator.transformer.blocks[0] if hasattr(generator, 'transformer') else generator.blocks[0]]
+    handles = [block.register_forward_hook(hook('generator')) for block in entries]
     if decoder is not None:
         handles.append(decoder.register_forward_hook(hook('decoder')))
     try:

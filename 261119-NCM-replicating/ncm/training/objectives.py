@@ -2,6 +2,7 @@
 from contextlib import nullcontext
 
 import torch
+from models.tree_ncm import TreeNCM
 import torch.nn.functional as F
 
 
@@ -35,11 +36,12 @@ def ncm_loss(model, vqvae, codes, eos_id, *, corruption_start, corruption_end, a
                            if model.selective_fp32 else nullcontext()):
         conditioning = corrupt_codes(codes, levels, vqvae.vq.vqvae_vocab_sizes,
                                      corruption_start, corruption_end) if training else codes
-        x = vqvae.vq.idx_to_ncm_input(conditioning)
         prefix = torch.full((len(codes), model.prefix_len), eos_id, device=codes.device, dtype=torch.long)
-        z_prefix = vqvae.encoder.wte(prefix)
-        x = torch.cat((z_prefix, x), dim=1)
-    logits = model(x)
+        if isinstance(model, TreeNCM):
+            x = conditioning
+        else:
+            x = torch.cat((vqvae.encoder.wte(prefix), vqvae.vq.idx_to_ncm_input(conditioning)), dim=1)
+    logits = model(x, prefix) if isinstance(model, TreeNCM) else model(x)
     targets = codes[:, levels[0]:]
     losses = F.cross_entropy(logits.reshape(-1, logits.shape[-1]), targets.reshape(-1), reduction='none')
     losses = losses.view_as(targets)

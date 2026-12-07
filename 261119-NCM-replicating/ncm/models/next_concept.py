@@ -4,7 +4,6 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from models.common import Transformer, Block, LayerNorm, precompute_rope_cos_sin
-from models.vqvae import VQVAE
 from utils.misc import count_params
 
 class _TiedCodebookHead(nn.Module):

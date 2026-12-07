@@ -134,3 +134,6 @@ Set the notebook `REPO_URL` to that parent repository, then commit and push the
 parent changes before running the clone cells.
 
 Evaluate saved or interrupted runs with [notebook 3](notebooks/03_evaluate_tinystories_kaggle.ipynb), including AR-only results. In notebook 2 set `TRAIN_MODELS = ['ncm']` to train only NCM.
+
+4. [Train and deploy Tree NCM](notebooks/04_tree_ncm_kaggle.ipynb) compares shared and depth-specific
+   spatial trees with the small baselines. [Physical-device setup and simulation](docs/tree-ncm.md).
