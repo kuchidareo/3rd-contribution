@@ -104,8 +104,8 @@ class SelfAttention(nn.Module):
         if rope_cos_sin is not None:
             cos_full, sin_full = rope_cos_sin
             past_len = self.cached_k.size(2) if (self.caching and self.cached_k is not None) else 0
-            cos = cos_full[past_len:past_len + T]
-            sin = sin_full[past_len:past_len + T]
+            cos = cos_full[..., past_len:past_len + T, :]
+            sin = sin_full[..., past_len:past_len + T, :]
             q = apply_rotary_emb(q, cos, sin)
             k = apply_rotary_emb(k, cos, sin)
 

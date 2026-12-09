@@ -183,20 +183,102 @@ class TreeNCM(nn.Module):
         self.frozen = (frozen,)  # Keep the existing tokenizer outside the optimizer and checkpoint.
         self.prefix_len = 1
 
+    def _teacher_inputs(self, codes):
+        layout = self.layout
+        parts = codes.split(layout.lengths, dim=1)
+        vq = self.frozen[0].vq
+        full = layout.lengths[-1]
+        canvases = {1: torch.zeros(len(codes), full, vq.embed_dim, device=codes.device)}
+        inputs = {}
+        for node in range(1, 8):
+            stage = self.stages[node.bit_length() - 1]
+            canvas = canvases.pop(node)
+            levels = layout.levels(node)
+            inputs[node] = []
+            with stage.reconstruction_context(codes.device):
+                for k in levels:
+                    a, b = layout.span(node, layout.lengths[k])
+                    if k:
+                        x = F.interpolate(canvas.transpose(1, 2), size=b-a, mode='area')
+                        inputs[node].append((k, x.transpose(1, 2)))
+                    if k < len(parts) - 1:
+                        emb = vq.embeddings[k](parts[k][:, a:b])
+                        residual = vq._up_to_full(emb, k, canvas.shape[1])
+                        canvas = canvas + vq._apply_quant_resi(residual, k)
+            if node < 4:
+                offset = layout.span(node, full)[0]
+                for child in (2*node, 2*node+1):
+                    a, b = layout.span(child, full)
+                    canvases[child] = canvas[:, a-offset:b-offset].contiguous()
+        return inputs
+
+    def _teacher_group(self, nodes, prefix, inputs):
+        # Each batch row belongs to one node. Padding cannot be a visible key.
+        stage = self.stages[nodes[0].bit_length() - 1]
+        rows, cosines, sines, labels = [], [], [], []
+        batch = len(prefix)
+        for node in nodes:
+            owner = self.stages[node.bit_length() - 1]
+            hidden = [prefix]
+            levels = [-1]
+            cos, sin = [], []
+            for k, x in inputs[node]:
+                a, b = self.layout.span(node, self.layout.lengths[k])
+                hidden.append(owner.wte(x) + owner.wle.weight[k-1])
+                levels.extend([k] * (b-a))
+                for name, pieces in [('cos', cos), ('sin', sin)]:
+                    table = getattr(owner, f'{name}_{k}')
+                    if not pieces:
+                        pieces.append(table[:1])
+                    pieces.append(table[1+a:1+b])
+            rows.append(torch.cat(hidden, 1))
+            labels.append(levels)
+            cosines.append(torch.cat(cos))
+            sines.append(torch.cat(sin))
+        width = max(map(len, labels))
+        def padded(values):
+            return torch.cat([F.pad(value, (0, 0, 0, width-value.size(-2))) for value in values])
+        x = padded(rows)
+        def rotations(values):
+            return padded([v.expand(batch, 1, -1, -1) for v in values])
+        rope = rotations(cosines), rotations(sines)
+        key = ('teacher', nodes, x.device, batch, stage.flex)
+        if key not in stage.mask_cache:
+            tags = torch.tensor([row + [-2]*(width-len(row)) for row in labels], device=x.device)
+            if stage.flex:
+                from torch.nn.attention.flex_attention import create_block_mask
+                def visible(b, h, q, kv):
+                    row = b // batch
+                    return (kv == 0) | (tags[row, q.clamp(max=width-1)] == tags[row, kv.clamp(max=width-1)])
+                mask = create_block_mask(visible, len(nodes)*batch, None, width, width, device=str(x.device))
+            else:
+                mask = tags[:, :, None] == tags[:, None, :]
+                mask[:, :, 0] = True
+                mask = mask.repeat_interleave(batch, dim=0).unsqueeze(1)
+            stage.mask_cache[key] = mask
+        mask = stage.mask_cache[key]
+        for block in stage.blocks:
+            x = block(x, rope_cos_sin=rope, **({'block_mask': mask} if stage.flex else {'attn_mask': mask}))
+        logits = {}
+        for node, row in zip(nodes, x.split(batch)):
+            owner = self.stages[node.bit_length() - 1]
+            offset = 1
+            for k, value in inputs[node]:
+                end = offset + value.shape[1]
+                logits[node, k] = owner.heads[str(k)](owner.norm(row[:, offset:end]))
+                offset = end
+        return logits
+
     def forward(self, codes, prefix_ids):
         layout = self.layout
-        frozen, = self.frozen
-        prefix = frozen.encoder.wte(prefix_ids)
-        parts = codes.split(layout.lengths, dim=1)
+        inputs = self._teacher_inputs(codes)
+        prefix = self.stages[0].wte(self.frozen[0].encoder.wte(prefix_ids))
+        shared = self.stages[0].blocks is self.stages[1].blocks
+        groups = (tuple(range(1, 8)),) if shared else ((1,), (2, 3), (4, 5, 6, 7))
         logits = {}
-        for n in range(1,8):
-            local = {}
-            for k in range(layout.levels(n)[-1]+1):
-                a,b = layout.span(layout.ancestor(n,k), layout.lengths[k])
-                local[k] = parts[k][:, a:b]
-            result = self.stages[n.bit_length()-1].run_node(frozen.vq,n,prefix,local,teacher=local)
-            logits.update({(n,k): value for k,value in result.items()})
-        return torch.cat([logits[n,k] for k in range(1,len(parts))
+        for nodes in groups:
+            logits.update(self._teacher_group(nodes, prefix, inputs))
+        return torch.cat([logits[n,k] for k in range(1,len(layout.lengths))
                           for n in range(2**layout.depth(k),2**(layout.depth(k)+1))], 1)
 
     @torch.no_grad()

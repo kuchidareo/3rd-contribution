@@ -88,9 +88,42 @@ class TreeTests(unittest.TestCase):
                     stage.apply_levels = record
                 generated = model.generate(ids[:,:1],prefix,temperature=0)
                 singles = dict(observed)
-                model(generated,prefix)
+                packed = model(generated,prefix).split(layout.lengths[1:], 1)
                 for pair,ref in singles.items():
-                    torch.testing.assert_close(observed[pair],ref,rtol=1e-4,atol=1e-5)
+                    node, k = pair
+                    a,b = layout.span(node,layout.lengths[k])
+                    torch.testing.assert_close(packed[k-1][:,a:b],ref,rtol=1e-4,atol=1e-5)
+
+    def test_teacher_packing_matches_node_logits_loss_and_gradients(self):
+        for variant in ('v1', 'v2'):
+            model, frozen, _ = fixture(variant)
+            layout = model.layout
+            ids = torch.randint(11, (2, sum(layout.lengths)))
+            prefix = torch.zeros(2, 1, dtype=torch.long)
+            parts = ids.split(layout.lengths, 1)
+            target = ids[:, 1:].reshape(-1)
+            pieces = {}
+            for node in range(1, 8):
+                stage = model.stages[node.bit_length()-1]
+                local = {}
+                for k in range(layout.levels(node)[-1]+1):
+                    a, b = layout.span(layout.ancestor(node, k), layout.lengths[k])
+                    local[k] = parts[k][:, a:b]
+                outputs = stage.run_node(frozen.vq, node, frozen.encoder.wte(prefix), local, teacher=local)
+                pieces.update({(k, node): logits for k, logits in outputs.items()})
+            reference = torch.cat([pieces[key] for key in sorted(pieces)], 1)
+            expected_loss = nn.functional.cross_entropy(reference.reshape(-1,11), target)
+            expected_loss.backward()
+            gradients = {n: p.grad.clone() for n,p in model.named_parameters() if p.grad is not None}
+            model.zero_grad(set_to_none=True)
+            actual = model(ids, prefix)
+            torch.testing.assert_close(actual, reference)
+            loss = nn.functional.cross_entropy(actual.reshape(-1,11), target)
+            torch.testing.assert_close(loss, expected_loss)
+            loss.backward()
+            for n,p in model.named_parameters():
+                if n in gradients:
+                    torch.testing.assert_close(p.grad, gradients[n])
 
     def test_dense_and_flex_have_the_same_visibility(self):
         model,_,_ = fixture('v2')
